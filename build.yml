@@ -1,0 +1,598 @@
+name: Build WinDroid Launcher
+on:
+  push:
+    branches: [main]
+  workflow_dispatch:
+permissions:
+  contents: write
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/setup-java@v4
+        with:
+          distribution: temurin
+          java-version: '17'
+      - uses: gradle/actions/setup-gradle@v4
+        with:
+          gradle-version: '8.7'
+      - name: Generate project
+        run: |
+          mkdir -p app/src/main/java/com/windroid/launcher app/src/main/res/drawable
+          cat > settings.gradle <<'EOF'
+          pluginManagement { repositories { google(); mavenCentral(); gradlePluginPortal() } }
+          dependencyResolutionManagement { repositories { google(); mavenCentral() } }
+          rootProject.name = "WinDroidLauncher"
+          include ':app'
+          EOF
+          cat > build.gradle <<'EOF'
+          plugins { id 'com.android.application' version '8.5.2' apply false }
+          EOF
+          cat > app/build.gradle <<'EOF'
+          plugins { id 'com.android.application' }
+          android {
+              namespace 'com.windroid.launcher'
+              compileSdk 34
+              defaultConfig {
+                  applicationId 'com.windroid.launcher'
+                  minSdk 24
+                  targetSdk 34
+                  versionCode 1
+                  versionName '1.0'
+              }
+              compileOptions {
+                  sourceCompatibility JavaVersion.VERSION_17
+                  targetCompatibility JavaVersion.VERSION_17
+              }
+          }
+          EOF
+          cat > app/src/main/res/drawable/ic_launcher.xml <<'EOF'
+          <vector xmlns:android="http://schemas.android.com/apk/res/android"
+              android:width="108dp" android:height="108dp"
+              android:viewportWidth="108" android:viewportHeight="108">
+              <path android:fillColor="#0078D7" android:pathData="M0,0h108v108h-108z"/>
+              <path android:fillColor="#FFFFFF" android:pathData="M28,28h24v24h-24z M56,28h24v24h-24z M28,56h24v24h-24z M56,56h24v24h-24z"/>
+          </vector>
+          EOF
+          cat > app/src/main/AndroidManifest.xml <<'EOF'
+          <?xml version="1.0" encoding="utf-8"?>
+          <manifest xmlns:android="http://schemas.android.com/apk/res/android">
+              <uses-permission android:name="android.permission.QUERY_ALL_PACKAGES"/>
+              <uses-permission android:name="android.permission.REQUEST_DELETE_PACKAGES"/>
+              <queries>
+                  <intent>
+                      <action android:name="android.intent.action.MAIN"/>
+                      <category android:name="android.intent.category.LAUNCHER"/>
+                  </intent>
+              </queries>
+              <application
+                  android:label="WinDroid Launcher"
+                  android:icon="@drawable/ic_launcher"
+                  android:theme="@android:style/Theme.DeviceDefault.NoActionBar">
+                  <activity
+                      android:name=".MainActivity"
+                      android:exported="true"
+                      android:launchMode="singleTask"
+                      android:stateNotNeeded="true"
+                      android:windowSoftInputMode="adjustResize"
+                      android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboardHidden|density|uiMode">
+                      <intent-filter>
+                          <action android:name="android.intent.action.MAIN"/>
+                          <category android:name="android.intent.category.HOME"/>
+                          <category android:name="android.intent.category.DEFAULT"/>
+                          <category android:name="android.intent.category.LAUNCHER"/>
+                      </intent-filter>
+                  </activity>
+              </application>
+          </manifest>
+          EOF
+          cat > app/src/main/java/com/windroid/launcher/MainActivity.java <<'EOF'
+          package com.windroid.launcher;
+
+          import android.app.Activity;
+          import android.app.ActivityOptions;
+          import android.app.AlertDialog;
+          import android.content.BroadcastReceiver;
+          import android.content.Context;
+          import android.content.Intent;
+          import android.content.IntentFilter;
+          import android.content.pm.PackageManager;
+          import android.content.pm.ResolveInfo;
+          import android.content.res.Configuration;
+          import android.graphics.Canvas;
+          import android.graphics.Color;
+          import android.graphics.Paint;
+          import android.graphics.Typeface;
+          import android.graphics.drawable.ColorDrawable;
+          import android.graphics.drawable.Drawable;
+          import android.graphics.drawable.GradientDrawable;
+          import android.graphics.drawable.StateListDrawable;
+          import android.net.Uri;
+          import android.os.Build;
+          import android.os.Bundle;
+          import android.provider.Settings;
+          import android.text.Editable;
+          import android.text.InputType;
+          import android.text.TextUtils;
+          import android.text.TextWatcher;
+          import android.util.DisplayMetrics;
+          import android.view.Gravity;
+          import android.view.MotionEvent;
+          import android.view.View;
+          import android.view.ViewGroup;
+          import android.view.animation.DecelerateInterpolator;
+          import android.view.inputmethod.EditorInfo;
+          import android.view.inputmethod.InputMethodManager;
+          import android.widget.AbsListView;
+          import android.widget.BaseAdapter;
+          import android.widget.EditText;
+          import android.widget.FrameLayout;
+          import android.widget.GridView;
+          import android.widget.ImageView;
+          import android.widget.LinearLayout;
+          import android.widget.ListView;
+          import android.widget.Space;
+          import android.widget.TextClock;
+          import android.widget.TextView;
+          import android.widget.Toast;
+          import java.util.ArrayList;
+          import java.util.Collections;
+          import java.util.List;
+
+          public class MainActivity extends Activity {
+
+              static class App { String label; String pkg; Intent intent; Drawable icon; }
+
+              static final int[] ACCENTS = {0xFF0078D7, 0xFF107C10, 0xFFD83B01, 0xFF744DA9,
+                      0xFF008272, 0xFFC30052, 0xFF2D7D9A, 0xFF5C2D91};
+
+              final List<App> apps = new ArrayList<>();
+              final List<App> tiles = new ArrayList<>();
+              final List<Object> rows = new ArrayList<>();
+              BaseAdapter listAdapter;
+              FrameLayout root;
+              View menu, scrim;
+              EditText search;
+              boolean open = false;
+              BroadcastReceiver pkgReceiver;
+
+              int dp(float v) { return Math.round(v * getResources().getDisplayMetrics().density); }
+
+              @Override protected void onCreate(Bundle state) {
+                  super.onCreate(state);
+                  getWindow().setNavigationBarColor(0xFF111111);
+                  getWindow().setStatusBarColor(0x66000000);
+                  loadApps();
+                  buildUi();
+                  pkgReceiver = new BroadcastReceiver() {
+                      @Override public void onReceive(Context c, Intent in) { loadApps(); buildUi(); }
+                  };
+                  IntentFilter f = new IntentFilter();
+                  f.addAction(Intent.ACTION_PACKAGE_ADDED);
+                  f.addAction(Intent.ACTION_PACKAGE_REMOVED);
+                  f.addDataScheme("package");
+                  if (Build.VERSION.SDK_INT >= 33) registerReceiver(pkgReceiver, f, Context.RECEIVER_EXPORTED);
+                  else registerReceiver(pkgReceiver, f);
+              }
+
+              @Override protected void onDestroy() {
+                  super.onDestroy();
+                  try { unregisterReceiver(pkgReceiver); } catch (Exception ignored) { }
+              }
+
+              @Override public void onConfigurationChanged(Configuration cfg) {
+                  super.onConfigurationChanged(cfg);
+                  buildUi();
+              }
+
+              @Override protected void onNewIntent(Intent in) {
+                  super.onNewIntent(in);
+                  closeMenu();
+              }
+
+              @Override public void onBackPressed() {
+                  if (open) closeMenu();
+              }
+
+              void loadApps() {
+                  PackageManager pm = getPackageManager();
+                  Intent q = new Intent(Intent.ACTION_MAIN);
+                  q.addCategory(Intent.CATEGORY_LAUNCHER);
+                  apps.clear();
+                  for (ResolveInfo ri : pm.queryIntentActivities(q, 0)) {
+                      if (ri.activityInfo.packageName.equals(getPackageName())) continue;
+                      App a = new App();
+                      a.label = ri.loadLabel(pm).toString();
+                      a.pkg = ri.activityInfo.packageName;
+                      a.icon = ri.loadIcon(pm);
+                      a.intent = new Intent(Intent.ACTION_MAIN)
+                              .addCategory(Intent.CATEGORY_LAUNCHER)
+                              .setClassName(a.pkg, ri.activityInfo.name)
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_RESET_TASK_IF_NEEDED);
+                      apps.add(a);
+                  }
+                  Collections.sort(apps, (x, y) -> x.label.compareToIgnoreCase(y.label));
+                  tiles.clear();
+                  String[] pins = {"chrome", "camera", "settings", "gallery", "photos", "vending",
+                          "dialer", "messag", "maps", "youtube", "calculator", "clock"};
+                  for (String pin : pins) {
+                      for (App a : apps) {
+                          if (!tiles.contains(a) && a.pkg.toLowerCase().contains(pin)) { tiles.add(a); break; }
+                      }
+                  }
+                  for (App a : apps) {
+                      if (tiles.size() >= 12) break;
+                      if (!tiles.contains(a)) tiles.add(a);
+                  }
+              }
+
+              void launch(App a, View from) {
+                  closeMenu();
+                  try {
+                      Bundle o = from != null
+                              ? ActivityOptions.makeScaleUpAnimation(from, 0, 0, from.getWidth(), from.getHeight()).toBundle()
+                              : null;
+                      startActivity(a.intent, o);
+                  } catch (Exception e) {
+                      Toast.makeText(this, "Can't open " + a.label, Toast.LENGTH_SHORT).show();
+                  }
+              }
+
+              void webSearch(String q) {
+                  closeMenu();
+                  try {
+                      startActivity(new Intent(Intent.ACTION_VIEW,
+                              Uri.parse("https://www.google.com/search?q=" + Uri.encode(q)))
+                              .addFlags(Intent.FLAG_ACTIVITY_NEW_TASK));
+                  } catch (Exception ignored) { }
+              }
+
+              void options(final App a) {
+                  new AlertDialog.Builder(this, android.R.style.Theme_DeviceDefault_Dialog_Alert)
+                          .setTitle(a.label)
+                          .setItems(new String[]{"App info", "Uninstall"}, (dlg, which) -> {
+                              Uri u = Uri.parse("package:" + a.pkg);
+                              try {
+                                  if (which == 0) startActivity(new Intent(Settings.ACTION_APPLICATION_DETAILS_SETTINGS, u));
+                                  else startActivity(new Intent(Intent.ACTION_DELETE, u));
+                              } catch (Exception ignored) { }
+                          }).show();
+              }
+
+              void press(View view) {
+                  view.setOnTouchListener((x, ev) -> {
+                      int act = ev.getAction();
+                      if (act == MotionEvent.ACTION_DOWN) x.animate().scaleX(0.93f).scaleY(0.93f).setDuration(90).start();
+                      else if (act == MotionEvent.ACTION_UP || act == MotionEvent.ACTION_CANCEL)
+                          x.animate().scaleX(1f).scaleY(1f).setDuration(140).start();
+                      return false;
+                  });
+              }
+
+              StateListDrawable pressBg() {
+                  StateListDrawable s = new StateListDrawable();
+                  s.addState(new int[]{android.R.attr.state_pressed}, new ColorDrawable(0x33FFFFFF));
+                  s.addState(new int[]{}, new ColorDrawable(0));
+                  return s;
+              }
+
+              class Logo extends View {
+                  final Paint paint = new Paint(Paint.ANTI_ALIAS_FLAG);
+                  Logo(Context c) { super(c); }
+                  @Override protected void drawableStateChanged() { super.drawableStateChanged(); invalidate(); }
+                  @Override protected void onDraw(Canvas c) {
+                      float s = Math.min(getWidth(), getHeight()) * 0.2f, g = s * 0.12f;
+                      float cx = getWidth() / 2f, cy = getHeight() / 2f;
+                      paint.setColor(isPressed() ? 0xFF4CC2FF : Color.WHITE);
+                      c.drawRect(cx - s - g, cy - s - g, cx - g, cy - g, paint);
+                      c.drawRect(cx + g, cy - s - g, cx + s + g, cy - g, paint);
+                      c.drawRect(cx - s - g, cy + g, cx - g, cy + s + g, paint);
+                      c.drawRect(cx + g, cy + g, cx + s + g, cy + s + g, paint);
+                  }
+              }
+
+              View desktopItem(App a) {
+                  LinearLayout c = new LinearLayout(this);
+                  c.setOrientation(LinearLayout.VERTICAL);
+                  c.setGravity(Gravity.CENTER_HORIZONTAL);
+                  c.setPadding(dp(4), dp(8), dp(4), dp(4));
+                  ImageView iv = new ImageView(this);
+                  iv.setImageDrawable(a.icon);
+                  c.addView(iv, new LinearLayout.LayoutParams(dp(48), dp(48)));
+                  TextView t = new TextView(this);
+                  t.setText(a.label);
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(12);
+                  t.setGravity(Gravity.CENTER);
+                  t.setMaxLines(2);
+                  t.setEllipsize(TextUtils.TruncateAt.END);
+                  t.setShadowLayer(3, 0, 1, 0xCC000000);
+                  c.addView(t, new LinearLayout.LayoutParams(-1, -2));
+                  press(c);
+                  return c;
+              }
+
+              View tileItem(App a) {
+                  FrameLayout f = new FrameLayout(this);
+                  f.setBackgroundColor(ACCENTS[Math.abs(a.pkg.hashCode()) % ACCENTS.length]);
+                  f.setLayoutParams(new AbsListView.LayoutParams(-1, dp(86)));
+                  ImageView iv = new ImageView(this);
+                  iv.setImageDrawable(a.icon);
+                  FrameLayout.LayoutParams ilp = new FrameLayout.LayoutParams(dp(38), dp(38), Gravity.CENTER);
+                  ilp.bottomMargin = dp(8);
+                  f.addView(iv, ilp);
+                  TextView t = new TextView(this);
+                  t.setText(a.label);
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(11);
+                  t.setSingleLine(true);
+                  t.setEllipsize(TextUtils.TruncateAt.END);
+                  FrameLayout.LayoutParams tlp = new FrameLayout.LayoutParams(-1, -2, Gravity.BOTTOM | Gravity.START);
+                  tlp.setMargins(dp(8), 0, dp(8), dp(6));
+                  f.addView(t, tlp);
+                  press(f);
+                  return f;
+              }
+
+              View rowView(Object o) {
+                  if (o instanceof String) {
+                      String s = (String) o;
+                      TextView t = new TextView(this);
+                      t.setTextColor(0xFF4CC2FF);
+                      if (s.startsWith("web:")) {
+                          t.setTextSize(14);
+                          t.setPadding(dp(14), dp(14), dp(10), dp(10));
+                          t.setText("Search the web for \"" + s.substring(4) + "\"");
+                      } else {
+                          t.setTextSize(13);
+                          t.setTypeface(null, Typeface.BOLD);
+                          t.setPadding(dp(14), dp(10), dp(10), dp(4));
+                          t.setText(s);
+                      }
+                      return t;
+                  }
+                  App a = (App) o;
+                  LinearLayout r = new LinearLayout(this);
+                  r.setGravity(Gravity.CENTER_VERTICAL);
+                  r.setPadding(dp(12), dp(7), dp(10), dp(7));
+                  ImageView iv = new ImageView(this);
+                  iv.setImageDrawable(a.icon);
+                  r.addView(iv, new LinearLayout.LayoutParams(dp(30), dp(30)));
+                  TextView t = new TextView(this);
+                  t.setText(a.label);
+                  t.setTextColor(Color.WHITE);
+                  t.setTextSize(14);
+                  t.setSingleLine(true);
+                  t.setEllipsize(TextUtils.TruncateAt.END);
+                  LinearLayout.LayoutParams tl = new LinearLayout.LayoutParams(-1, -2);
+                  tl.leftMargin = dp(12);
+                  r.addView(t, tl);
+                  return r;
+              }
+
+              void filter(String raw) {
+                  rows.clear();
+                  String q = raw.trim().toLowerCase();
+                  if (q.isEmpty()) {
+                      String last = "";
+                      for (App a : apps) {
+                          String l = a.label.isEmpty() ? "#" : a.label.substring(0, 1).toUpperCase();
+                          if (!Character.isLetter(l.charAt(0))) l = "#";
+                          if (!l.equals(last)) { rows.add(l); last = l; }
+                          rows.add(a);
+                      }
+                  } else {
+                      for (App a : apps) if (a.label.toLowerCase().contains(q)) rows.add(a);
+                      rows.add("web:" + raw.trim());
+                  }
+                  if (listAdapter != null) listAdapter.notifyDataSetChanged();
+              }
+
+              void buildUi() {
+                  boolean wasOpen = open;
+                  open = false;
+                  DisplayMetrics dm = getResources().getDisplayMetrics();
+                  final int sw = dm.widthPixels, sh = dm.heightPixels;
+                  final boolean land = sw > sh;
+                  final int barH = dp(48);
+
+                  root = new FrameLayout(this);
+                  root.setBackground(new GradientDrawable(GradientDrawable.Orientation.TL_BR,
+                          new int[]{0xFF0B1F4B, 0xFF0F4C9C, 0xFF2BA4E0}));
+                  root.setFocusableInTouchMode(true);
+                  setContentView(root);
+
+                  // Desktop: every installed app
+                  GridView desk = new GridView(this);
+                  desk.setNumColumns(Math.max(3, sw / dp(92)));
+                  desk.setVerticalSpacing(dp(6));
+                  desk.setPadding(dp(6), dp(8), dp(6), barH + dp(8));
+                  desk.setClipToPadding(false);
+                  desk.setSelector(new ColorDrawable(0));
+                  desk.setVerticalScrollBarEnabled(false);
+                  desk.setAdapter(new BaseAdapter() {
+                      public int getCount() { return apps.size(); }
+                      public Object getItem(int i) { return apps.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View cv, ViewGroup par) { return desktopItem(apps.get(i)); }
+                  });
+                  desk.setOnItemClickListener((par, vw, pos, rid) -> launch(apps.get(pos), vw));
+                  desk.setOnItemLongClickListener((par, vw, pos, rid) -> { options(apps.get(pos)); return true; });
+                  root.addView(desk, new FrameLayout.LayoutParams(-1, -1));
+
+                  scrim = new View(this);
+                  scrim.setVisibility(View.GONE);
+                  scrim.setOnClickListener(vw -> closeMenu());
+                  root.addView(scrim, new FrameLayout.LayoutParams(-1, -1));
+
+                  // Start menu
+                  int mw = land ? Math.min(dp(660), (int) (sw * 0.8f)) : Math.min(sw, dp(520));
+                  int mh = land ? Math.min(dp(520), sh - barH - dp(40)) : Math.min((int) (sh * 0.72f), dp(640));
+                  LinearLayout m = new LinearLayout(this);
+                  m.setOrientation(LinearLayout.HORIZONTAL);
+                  m.setBackgroundColor(0xF2202020);
+                  m.setElevation(dp(12));
+                  m.setVisibility(View.GONE);
+
+                  ListView list = new ListView(this);
+                  list.setDivider(null);
+                  list.setSelector(pressBg());
+                  list.setFastScrollEnabled(true);
+                  listAdapter = new BaseAdapter() {
+                      public int getCount() { return rows.size(); }
+                      public Object getItem(int i) { return rows.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View cv, ViewGroup par) { return rowView(rows.get(i)); }
+                  };
+                  list.setAdapter(listAdapter);
+                  list.setOnItemClickListener((par, vw, pos, rid) -> {
+                      Object o = rows.get(pos);
+                      if (o instanceof App) launch((App) o, vw);
+                      else if (((String) o).startsWith("web:")) webSearch(((String) o).substring(4));
+                  });
+                  list.setOnItemLongClickListener((par, vw, pos, rid) -> {
+                      Object o = rows.get(pos);
+                      if (o instanceof App) { options((App) o); return true; }
+                      return false;
+                  });
+                  m.addView(list, new LinearLayout.LayoutParams(0, -1, 1f));
+
+                  LinearLayout right = new LinearLayout(this);
+                  right.setOrientation(LinearLayout.VERTICAL);
+                  right.setPadding(dp(8), dp(10), dp(8), dp(8));
+                  TextView pinned = new TextView(this);
+                  pinned.setText("Pinned");
+                  pinned.setTextColor(0xFFCCCCCC);
+                  pinned.setTextSize(13);
+                  pinned.setPadding(dp(4), 0, 0, dp(8));
+                  right.addView(pinned, new LinearLayout.LayoutParams(-1, -2));
+                  GridView tg = new GridView(this);
+                  tg.setNumColumns(land ? 3 : 2);
+                  tg.setHorizontalSpacing(dp(4));
+                  tg.setVerticalSpacing(dp(4));
+                  tg.setSelector(new ColorDrawable(0));
+                  tg.setVerticalScrollBarEnabled(false);
+                  tg.setAdapter(new BaseAdapter() {
+                      public int getCount() { return tiles.size(); }
+                      public Object getItem(int i) { return tiles.get(i); }
+                      public long getItemId(int i) { return i; }
+                      public View getView(int i, View cv, ViewGroup par) { return tileItem(tiles.get(i)); }
+                  });
+                  tg.setOnItemClickListener((par, vw, pos, rid) -> launch(tiles.get(pos), vw));
+                  tg.setOnItemLongClickListener((par, vw, pos, rid) -> { options(tiles.get(pos)); return true; });
+                  right.addView(tg, new LinearLayout.LayoutParams(-1, 0, 1f));
+                  m.addView(right, new LinearLayout.LayoutParams(0, -1, land ? 1.5f : 1.15f));
+
+                  FrameLayout.LayoutParams mlp = new FrameLayout.LayoutParams(mw, mh, Gravity.BOTTOM | Gravity.START);
+                  mlp.bottomMargin = barH;
+                  root.addView(m, mlp);
+                  menu = m;
+
+                  // Taskbar
+                  LinearLayout bar = new LinearLayout(this);
+                  bar.setOrientation(LinearLayout.HORIZONTAL);
+                  bar.setGravity(Gravity.CENTER_VERTICAL);
+                  bar.setBackgroundColor(0xF2111111);
+                  bar.setElevation(dp(16));
+
+                  Logo start = new Logo(this);
+                  start.setBackground(pressBg());
+                  start.setClickable(true);
+                  start.setOnClickListener(vw -> { if (open) closeMenu(); else openMenu(); });
+                  bar.addView(start, new LinearLayout.LayoutParams(dp(48), barH));
+
+                  search = new EditText(this);
+                  search.setHint("Type here to search");
+                  search.setHintTextColor(0xFF666666);
+                  search.setTextColor(0xFF111111);
+                  search.setTextSize(14);
+                  search.setSingleLine(true);
+                  search.setInputType(InputType.TYPE_CLASS_TEXT);
+                  search.setImeOptions(EditorInfo.IME_ACTION_SEARCH);
+                  search.setBackgroundColor(0xFFF2F2F2);
+                  search.setPadding(dp(12), 0, dp(12), 0);
+                  search.setOnFocusChangeListener((vw, has) -> { if (has) openMenu(); });
+                  search.addTextChangedListener(new TextWatcher() {
+                      public void beforeTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void onTextChanged(CharSequence s, int a, int b, int c) { }
+                      public void afterTextChanged(Editable e) {
+                          filter(e.toString());
+                          if (e.length() > 0 && !open) openMenu();
+                      }
+                  });
+                  search.setOnEditorActionListener((tv, action, ev) -> {
+                      String q = search.getText().toString().trim();
+                      if (q.isEmpty()) return true;
+                      Object first = rows.isEmpty() ? null : rows.get(0);
+                      if (first instanceof App) launch((App) first, null);
+                      else webSearch(q);
+                      return true;
+                  });
+                  LinearLayout.LayoutParams slp = new LinearLayout.LayoutParams(
+                          Math.min(dp(300), (int) (sw * 0.42f)), dp(34));
+                  slp.leftMargin = dp(4);
+                  bar.addView(search, slp);
+
+                  if (sw > dp(560)) {
+                      for (int k = 0; k < Math.min(5, tiles.size()); k++) {
+                          final App pa = tiles.get(k);
+                          ImageView pi = new ImageView(this);
+                          pi.setImageDrawable(pa.icon);
+                          pi.setPadding(dp(10), dp(10), dp(10), dp(10));
+                          pi.setBackground(pressBg());
+                          pi.setOnClickListener(vw -> launch(pa, vw));
+                          bar.addView(pi, new LinearLayout.LayoutParams(dp(46), barH));
+                      }
+                  }
+
+                  bar.addView(new Space(this), new LinearLayout.LayoutParams(0, 1, 1f));
+
+                  TextClock clk = new TextClock(this);
+                  clk.setFormat12Hour("h:mm a\nd/M/yyyy");
+                  clk.setFormat24Hour("HH:mm\nd/M/yyyy");
+                  clk.setTextColor(Color.WHITE);
+                  clk.setTextSize(11);
+                  clk.setGravity(Gravity.CENTER);
+                  clk.setPadding(dp(10), 0, dp(12), 0);
+                  bar.addView(clk, new LinearLayout.LayoutParams(-2, barH));
+
+                  root.addView(bar, new FrameLayout.LayoutParams(-1, barH, Gravity.BOTTOM));
+
+                  filter("");
+                  root.requestFocus();
+                  if (wasOpen) openMenu();
+              }
+
+              void openMenu() {
+                  if (open || menu == null) return;
+                  open = true;
+                  scrim.setVisibility(View.VISIBLE);
+                  menu.setVisibility(View.VISIBLE);
+                  menu.setAlpha(0f);
+                  menu.setTranslationY(dp(48));
+                  menu.animate().alpha(1f).translationY(0f).setDuration(230)
+                          .setInterpolator(new DecelerateInterpolator(1.6f)).start();
+              }
+
+              void closeMenu() {
+                  if (!open || menu == null) return;
+                  open = false;
+                  scrim.setVisibility(View.GONE);
+                  search.setText("");
+                  search.clearFocus();
+                  root.requestFocus();
+                  InputMethodManager imm = (InputMethodManager) getSystemService(Context.INPUT_METHOD_SERVICE);
+                  if (imm != null) imm.hideSoftInputFromWindow(root.getWindowToken(), 0);
+                  final View mm = menu;
+                  mm.animate().alpha(0f).translationY(dp(48)).setDuration(170)
+                          .withEndAction(() -> { if (!open) mm.setVisibility(View.GONE); }).start();
+              }
+          }
+          EOF
+          gradle assembleDebug --no-daemon
+      - name: Publish APK
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          cp app/build/outputs/apk/debug/app-debug.apk WinDroid-Launcher.apk
+          gh release create "v1.${{ github.run_number }}" WinDroid-Launcher.apk --repo "${{ github.repository }}" --title "WinDroid Launcher" --notes "Install the APK, then set WinDroid Launcher as your default Home app."
